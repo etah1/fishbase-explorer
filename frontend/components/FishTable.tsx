@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import ContributionDetails, { type CommunityContribution } from "@/components/ContributionDetails";
+import { CommunityTrait, formatCitations } from "@/utils/communityTraits";
 
 type Fish = {
   SpecCode: number;
@@ -19,17 +20,25 @@ type Fish = {
   Continent: string | null;
   Lake: string | null;
   _CommunityContributions?: CommunityContribution[] | null;
+  // Community trait columns (e.g. "Vlnorm_Huber") come back on the same record.
+  [trait: string]: unknown;
 };
 
 export type SortKey =
   | "species" | "common_name" | "habitat" | "length" | "dangerous"
-  | "body_shape" | "migration" | "location";
+  | "body_shape" | "migration" | "location" | `trait:${string}`;
 export type SortDir = "asc" | "desc";
 
 type FishTableProps = {
   fish: Fish[];
   onSort: (key: SortKey) => void;
+  communityColumns?: CommunityTrait[];
 };
+
+function formatTraitCell(value: unknown) {
+  if (value == null || value === "") return "-";
+  return String(value);
+}
 
 const COLUMNS: { key: SortKey; label: string }[] = [
   { key: "species", label: "Species" },
@@ -61,7 +70,7 @@ function formatLocation(f: Fish) {
   return parts.length ? parts.join(", ") : "-";
 }
 
-export default function FishTable({ fish, onSort }: FishTableProps) {
+export default function FishTable({ fish, onSort, communityColumns = [] }: FishTableProps) {
   const [selectedFish, setSelectedFish] = useState<Fish | null>(null);
 
   if (fish.length === 0) {
@@ -82,6 +91,21 @@ export default function FishTable({ fish, onSort }: FishTableProps) {
                   onClick={() => onSort(column.key)}
                 >
                   <span>{column.label}</span>
+                </button>
+              </th>
+            ))}
+            {communityColumns.map((trait) => (
+              <th key={trait.key} className="p-0 font-medium">
+                <button
+                  type="button"
+                  title={`Community data. Source: ${formatCitations(trait)}`}
+                  className="h-full w-full whitespace-nowrap px-4 py-3 text-left font-medium text-blue-900 transition-colors hover:bg-blue-100 hover:text-blue-950"
+                  onClick={() => onSort(`trait:${trait.key}`)}
+                >
+                  <span>{trait.key}</span>
+                  <span className="ml-1.5 rounded-full border border-blue-900/30 px-1.5 text-[10px] font-normal">
+                    community
+                  </span>
                 </button>
               </th>
             ))}
@@ -109,6 +133,11 @@ export default function FishTable({ fish, onSort }: FishTableProps) {
               <td className="px-4 py-3 text-black">{f.BodyShapeI ? formatLabel(f.BodyShapeI) : "-"}</td>
               <td className="px-4 py-3 text-black">{f.AnaCat ? formatLabel(f.AnaCat) : "-"}</td>
               <td className="px-4 py-3 text-black">{formatLocation(f)}</td>
+              {communityColumns.map((trait) => (
+                <td key={trait.key} className="px-4 py-3 text-black">
+                  {formatTraitCell(f[trait.key])}
+                </td>
+              ))}
             </tr>
           ))}
         </tbody>

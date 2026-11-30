@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import PhyloTree, { collectLeafNames, ColumnDef, ColumnLegend, formatLegendLabel, MarkerFilters, TreeNode } from "@/components/PhyloTree";
 import MultiSelectDropdown from "@/components/MultiSelectDropdown";
 import { formatTraitField } from "@/utils/traitLabels";
+import { CommunityTrait, fetchCommunityTraits, formatCitations } from "@/utils/communityTraits";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
@@ -32,6 +33,27 @@ export default function TreePage() {
   const [shownLeaves, setShownLeaves] = useState(0);
   const [excluded, setExcluded] = useState<string[]>([]);
   const [markerFilters, setMarkerFilters] = useState<MarkerFilters>({});
+  const [communityTraits, setCommunityTraits] = useState<CommunityTrait[]>([]);
+
+  useEffect(() => {
+    // Optional: the tree still works with only the built-in FishBase traits.
+    fetchCommunityTraits(API).then(setCommunityTraits).catch(() => {});
+  }, []);
+
+  const allColumns = useMemo<ColumnDef[]>(() => {
+    const builtIn = new Set(AVAILABLE_COLUMNS.map((c) => c.key));
+    return [
+      ...AVAILABLE_COLUMNS,
+      ...communityTraits
+        .filter((t) => !builtIn.has(t.key))
+        .map((t) => ({ key: t.key, label: `${t.key} (community)`, type: t.type })),
+    ];
+  }, [communityTraits]);
+
+  const selectedCommunityTraits = useMemo(
+    () => communityTraits.filter((t) => selected.includes(t.key)),
+    [communityTraits, selected]
+  );
 
   useEffect(() => {
     fetch(`${API}/fish/tree`)
@@ -45,8 +67,8 @@ export default function TreePage() {
   }, []);
 
   const columns = useMemo(
-    () => AVAILABLE_COLUMNS.filter((c) => selected.includes(c.key)),
-    [selected]
+    () => allColumns.filter((c) => selected.includes(c.key)),
+    [allColumns, selected]
   );
 
   const speciesOptions = useMemo(() => {
@@ -95,7 +117,7 @@ export default function TreePage() {
       <div className="no-print mb-4 flex w-full flex-wrap items-center gap-2">
         <span className="text-xs font-semibold text-black">Filter to species with data for:</span>
         <MultiSelectDropdown
-          options={AVAILABLE_COLUMNS}
+          options={allColumns}
           selected={selected}
           onChange={setSelected}
           placeholder="Select filters"
@@ -165,6 +187,16 @@ export default function TreePage() {
                 FishBase uses two related levels. Broad care strategy describes whether offspring are guarded or carried. The specific method describes how eggs or young are cared for. External brooding includes mouthbrooding but is not limited to it.
               </p>
             )}
+            {selectedCommunityTraits.length > 0 && (
+              <div className="mt-2 border-t border-black/10 pt-2 text-black/60">
+                {selectedCommunityTraits.map((t) => (
+                  <p key={t.key}>
+                    <strong className="text-black">{t.key}</strong> is community-contributed data
+                    ({t.count.toLocaleString()} species), not from FishBase. Source: {formatCitations(t)}.
+                  </p>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -176,7 +208,7 @@ export default function TreePage() {
           <PhyloTree
             data={tree}
             columns={columns}
-            legendColumns={AVAILABLE_COLUMNS}
+            legendColumns={allColumns}
             excludedNames={excludedNames}
             markerFilters={markerFilters}
             onLegendChange={setLegends}

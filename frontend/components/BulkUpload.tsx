@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef, useState } from "react";
-import { formatTraitField, formatTraitValue, getTraitValueOptions } from "@/utils/traitLabels";
+import { formatTraitField, formatTraitValue } from "@/utils/traitLabels";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const PREVIEW_ROW_LIMIT = 300;
@@ -20,8 +20,6 @@ type Change = {
   field_value: string;
   current_value: string | null;
   kind: "fills_gap" | "differs";
-  is_custom: boolean;
-  source_citation: string;
 };
 
 type Preview = {
@@ -33,11 +31,9 @@ type Preview = {
   already_submitted_count: number;
   rows_read: number;
   warnings: string[];
-  fields: { field_name: string; column: string; is_custom: boolean }[];
+  fields: { field_name: string; column: string }[];
   max_changes: number;
 };
-
-const CATEGORY_FIELDS = ["Fertilization", "ParentalCare", "RepGuild1", "RepGuild2"];
 
 export default function BulkUpload({
   accessToken,
@@ -52,7 +48,7 @@ export default function BulkUpload({
   const [previewing, setPreviewing] = useState(false);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [excludedFields, setExcludedFields] = useState<Set<string>>(new Set());
-  const [defaultCitation, setDefaultCitation] = useState("");
+  const [citations, setCitations] = useState<Record<string, string>>({});
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
@@ -71,14 +67,14 @@ export default function BulkUpload({
         return {
           ...f,
           total: rows.length,
-          fills: rows.filter((c) => c.kind === "fills_gap").length,
           differs: rows.filter((c) => c.kind === "differs").length,
         };
       })
       .filter((f) => f.total > 0);
   }, [preview]);
 
-  const missingCitations = included.filter((c) => !c.source_citation).length;
+  const includedFields = fieldSummary.filter((f) => !excludedFields.has(f.field_name));
+  const missingCitations = includedFields.filter((f) => !citations[f.field_name]?.trim());
 
   async function downloadTemplate() {
     setDownloading(true);
@@ -106,6 +102,7 @@ export default function BulkUpload({
     setFileName(file.name);
     setPreview(null);
     setExcludedFields(new Set());
+    setCitations({});
     setError("");
     setSuccess("");
     if (file.size > MAX_UPLOAD_BYTES) {
@@ -148,6 +145,7 @@ export default function BulkUpload({
     setPreview(null);
     setFileName("");
     setExcludedFields(new Set());
+    setCitations({});
     if (fileInput.current) fileInput.current.value = "";
   }
 
@@ -156,6 +154,12 @@ export default function BulkUpload({
     if (included.length > preview.max_changes) {
       setError(
         `Upload at most ${preview.max_changes.toLocaleString()} values at a time. Split the file or untick some fields.`
+      );
+      return;
+    }
+    if (missingCitations.length > 0) {
+      setError(
+        `Add a citation for ${missingCitations.map((f) => formatTraitField(f.field_name)).join(", ")}.`
       );
       return;
     }
@@ -170,13 +174,14 @@ export default function BulkUpload({
           Authorization: `Bearer ${accessToken}`,
         },
         body: JSON.stringify({
-          default_citation: defaultCitation.trim(),
+          field_citations: Object.fromEntries(
+            includedFields.map((f) => [f.field_name, citations[f.field_name].trim()])
+          ),
           changes: included.map((c) => ({
             genus: c.genus,
             species: c.species,
             field_name: c.field_name,
             field_value: c.field_value,
-            source_citation: c.source_citation,
           })),
         }),
       });
@@ -198,17 +203,16 @@ export default function BulkUpload({
     <div className="flex flex-col gap-4 rounded-lg border border-black bg-white/80 p-4 shadow-sm">
       <ol className="flex list-decimal flex-col gap-1 pl-4 text-xs text-black/80">
         <li>
-          Download the template. It lists every cichlid species with its current public values
-          and opens in Excel or Google Sheets.
+          Download the template. It lists every cichlid species (Genus and Species) and opens in
+          Excel or Google Sheets.
         </li>
         <li>
-          Fill in or correct values. To add a new trait (for example 5 jaw-shape metrics), add one
-          column per trait with your own header. Put a citation in the <em>Source citation</em>{" "}
-          column or set one for the whole file below.
+          Add one column per new trait, with the trait name as the header (for example
+          &quot;Vlnorm_Huber&quot;), and fill in values for the species you have data for.
         </li>
         <li>
-          Upload the file as .csv or .xlsx. Only cells that differ from the public data are
-          submitted, and you&apos;ll see a preview first.
+          Upload the file as .csv or .xlsx. You&apos;ll see a preview and give a citation for each
+          trait column before submitting.
         </li>
       </ol>
 
@@ -242,30 +246,18 @@ export default function BulkUpload({
 
       {showHelp && (
         <div className="rounded-md border border-black/20 bg-white p-3 text-xs text-black/80">
-          <p className="mb-2">
-            Your own spreadsheet works too if it has <strong>Genus</strong> and <strong>Species</strong>{" "}
-            columns, or one <strong>Scientific name</strong> column. Blank cells are ignored, so
-            uploads never delete data. Headers can be the template names or the labels shown on
-            the site (for example &quot;Diet&quot;).
-          </p>
           <ul className="flex list-disc flex-col gap-1 pl-4">
-            {CATEGORY_FIELDS.map((field) => (
-              <li key={field}>
-                <strong>{field}</strong> ({formatTraitField(field)}):{" "}
-                {getTraitValueOptions(field).map((o) => o.value).join(", ")}
-              </li>
-            ))}
             <li>
-              <strong>IUCN_Code</strong>: LC, NT, VU, EN, CR, EW, EX, DD, NE
+              Your own spreadsheet works too if it has <strong>Genus</strong> and{" "}
+              <strong>Species</strong> columns, or one <strong>Scientific name</strong> column.
+              Match on both genus and species: many species names are shared across genera.
             </li>
+            <li>Each other column becomes a new trait. Blank cells are ignored.</li>
             <li>
-              <strong>Encephalization</strong>, <strong>GrowthRate</strong>: numbers
+              Columns that already hold FishBase data (Diet, Country, IUCN_Code and so on) are
+              ignored. To correct one of those values, use the <em>Single value</em> tab.
             </li>
-            <li>
-              <strong>Lake</strong>, <strong>Country</strong>, <strong>Continent</strong>: separate
-              several values with semicolons
-            </li>
-            <li>Any other column is added as a new custom trait (free text or numbers).</li>
+            <li>Citations are set per column after upload, so the file doesn&apos;t need one.</li>
           </ul>
         </div>
       )}
@@ -322,9 +314,9 @@ export default function BulkUpload({
                 <thead>
                   <tr className="border-b border-black bg-black/5">
                     <th className="px-2 py-1.5">Include</th>
-                    <th className="px-2 py-1.5">Field</th>
-                    <th className="px-2 py-1.5">Fills a gap</th>
-                    <th className="px-2 py-1.5">Differs from current</th>
+                    <th className="px-2 py-1.5">Trait</th>
+                    <th className="px-2 py-1.5">Values</th>
+                    <th className="px-2 py-1.5">Citation</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -338,16 +330,26 @@ export default function BulkUpload({
                           aria-label={`Include ${f.field_name}`}
                         />
                       </td>
+                      <td className="px-2 py-1.5">{formatTraitField(f.field_name)}</td>
                       <td className="px-2 py-1.5">
-                        {formatTraitField(f.field_name)}
-                        {f.is_custom && (
-                          <span className="ml-1.5 rounded-full border border-black/30 px-1.5 text-[10px]">
-                            new trait
-                          </span>
+                        {f.total}
+                        {f.differs > 0 && (
+                          <span className="text-black/60"> ({f.differs} differ from current)</span>
                         )}
                       </td>
-                      <td className="px-2 py-1.5">{f.fills}</td>
-                      <td className="px-2 py-1.5">{f.differs}</td>
+                      <td className="min-w-48 px-2 py-1.5">
+                        <input
+                          className={`${fieldClass} h-8`}
+                          value={citations[f.field_name] ?? ""}
+                          onChange={(e) =>
+                            setCitations((c) => ({ ...c, [f.field_name]: e.target.value }))
+                          }
+                          disabled={excludedFields.has(f.field_name)}
+                          placeholder="Paper, DOI, or dataset"
+                          maxLength={500}
+                          aria-label={`Citation for ${f.field_name}`}
+                        />
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -403,19 +405,18 @@ export default function BulkUpload({
 
           {included.length > 0 && (
             <>
-              <label className="flex flex-col gap-1 text-xs font-semibold">
-                Citation for values without one
-                {missingCitations > 0 && ` (${missingCitations.toLocaleString()})`}
-                <input
-                  className={fieldClass}
-                  value={defaultCitation}
-                  onChange={(e) => setDefaultCitation(e.target.value)}
-                  placeholder="Paper, DOI, or dataset this file comes from"
-                  maxLength={500}
-                />
-              </label>
+              {missingCitations.length > 0 && (
+                <p className="text-xs text-black/60">
+                  Add a citation for each included trait to submit.
+                </p>
+              )}
               <div className="flex flex-wrap gap-2">
-                <button type="button" onClick={submit} disabled={submitting} className={buttonClass}>
+                <button
+                  type="button"
+                  onClick={submit}
+                  disabled={submitting || missingCitations.length > 0}
+                  className={buttonClass}
+                >
                   {submitting
                     ? "Submitting..."
                     : `Submit ${included.length.toLocaleString()} value${included.length === 1 ? "" : "s"} for review`}

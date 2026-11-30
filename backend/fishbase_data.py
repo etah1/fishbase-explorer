@@ -312,6 +312,50 @@ async def get_species_table(client: httpx.AsyncClient):
     return merged, version
 
 
+def community_trait_columns(df) -> list[str]:
+    """Traits that exist only because of approved community submissions (not in the
+    FishBase snapshot), e.g. a researcher's uploaded 'Vlnorm_Huber' column."""
+    base = _cache["species_base"]
+    base_columns = set(base.columns) if base is not None else set()
+    return [
+        c for c in df.columns
+        if c not in base_columns and not c.startswith("_") and not c.endswith("_CommunitySource")
+    ]
+
+
+def to_number(value):
+    """float for numeric-looking values (including strings like '0.0123'), else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        number = float(str(value).strip())
+    except ValueError:
+        return None
+    return number if number == number and abs(number) != float("inf") else None
+
+
+def describe_community_traits(df) -> list[dict]:
+    """Each community trait with its inferred type: continuous when every value is a
+    number, otherwise categorical."""
+    traits = []
+    for column in community_trait_columns(df):
+        values = [v for v in df[column] if v is not None and not (isinstance(v, float) and v != v)]
+        if not values:
+            continue
+        numeric = all(to_number(v) is not None for v in values)
+        source_column = f"{column}_CommunitySource"
+        citations = []
+        if source_column in df.columns:
+            citations = sorted({str(s).strip() for s in df[source_column].dropna() if str(s).strip()})
+        traits.append({
+            "key": column,
+            "type": "continuous" if numeric else "categorical",
+            "count": len(values),
+            "citations": citations[:10],
+        })
+    return sorted(traits, key=lambda t: t["key"].casefold())
+
+
 async def get_dangerous_categories(client: httpx.AsyncClient):
     await _ensure_base_table(client)
     return _cache["dangerous_categories"]

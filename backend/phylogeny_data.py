@@ -176,13 +176,23 @@ def _lookup_tables(df):
 async def get_cichlid_tree(client: httpx.AsyncClient, trait: str | None = None):
     df, fish_version = await fishbase_data.get_species_table(client)
 
+    # Community traits ride along with the FishBase ones; numeric ones are sent as
+    # numbers so the tree can draw them on a continuous color scale.
+    community = fishbase_data.describe_community_traits(df)
+    numeric_fields = {t["key"] for t in community if t["type"] == "continuous"}
+    fields = (
+        fishbase_data.TRAIT_FIELDS
+        + ["Encephalization", "Subfamily", "Country", "Continent", "Lake", "IUCN_Code", "GrowthRate"]
+        + [t["key"] for t in community]
+        + ["_CommunityContributions"]
+    )
+
+    def value_of(row, field):
+        value = _clean(row.get(field))
+        return fishbase_data.to_number(value) if field in numeric_fields else value
+
     traits_by_name = {
-        f"{row['Genus']}_{row['Species']}": {
-            field: _clean(row.get(field))
-            for field in fishbase_data.TRAIT_FIELDS
-            + ["Encephalization", "Subfamily", "Country", "Continent", "Lake",
-               "IUCN_Code", "GrowthRate", "_CommunityContributions"]
-        }
+        f"{row['Genus']}_{row['Species']}": {field: value_of(row, field) for field in fields}
         for row in df.to_dict(orient="records")
     }
     genus_of, subfamily_of = _lookup_tables(df)

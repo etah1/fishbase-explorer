@@ -83,6 +83,24 @@ def _sort_fish(df, sort_by: str, sort_dir: str):
         "migration": (["AnaCat"], "text"),
         "location": (["Continent", "Country"], "text"),
     }
+    if sort_by.startswith("trait:"):
+        # Community trait column, e.g. "trait:Vlnorm_Huber".
+        column = sort_by.removeprefix("trait:")
+        if column in fishbase_data.community_trait_columns(df):
+            values = df[column]
+            numeric = values.map(fishbase_data.to_number)
+            if numeric.notna().sum() == values.notna().sum():
+                return df.assign(_TraitSort=numeric).sort_values(
+                    by="_TraitSort", ascending=ascending, na_position="last", kind="mergesort"
+                ).drop(columns="_TraitSort")
+            return df.sort_values(
+                by=column,
+                ascending=ascending,
+                na_position="last",
+                key=lambda col: col.fillna("").astype(str).str.strip().str.casefold(),
+                kind="mergesort",
+            )
+        sort_by = "species"
     by, kind = sort_map.get(sort_by, sort_map["species"])
     df = df.copy()
     df["HabitatSort"] = df.apply(_habitat_label, axis=1)
@@ -107,6 +125,7 @@ async def get_fish(
     body_shape: str = Query(None),
     migration: str = Query(None),
     location: str = Query(None),
+    with_trait: list[str] = Query(None),
     sort_by: str = Query("species"),
     sort_dir: str = Query("asc"),
     limit: int = Query(50),
@@ -149,6 +168,11 @@ async def get_fish(
             df = df[df["Lake"].fillna("").str.contains(name, regex=False)]
         else:
             df = df[df["Continent"].fillna("").str.contains(location, regex=False)]
+    if with_trait:
+        # Only species with a value for every listed community trait.
+        community = set(fishbase_data.community_trait_columns(df))
+        for trait in with_trait:
+            df = df[df[trait].notna()] if trait in community else df.iloc[0:0]
 
     df = _sort_fish(df, sort_by, sort_dir)
 
@@ -211,6 +235,13 @@ async def get_locations():
     return {"locations": locations}
 
 
+@app.get("/fish/community-traits")
+async def get_community_traits():
+    """Traits added by approved community submissions, with inferred type and citations."""
+    df, _ = await fishbase_data.get_species_table(http_client)
+    return {"traits": await asyncio.to_thread(fishbase_data.describe_community_traits, df)}
+
+
 @app.get("/fish/tree")
 async def get_tree(trait: str = Query(None)):
     tree = await phylogeny_data.get_cichlid_tree(http_client, trait=trait)
@@ -230,12 +261,12 @@ class BulkChange(BaseModel):
     species: str
     field_name: str
     field_value: str
-    source_citation: str = ""
 
 
 class BulkSubmissionCreate(BaseModel):
     changes: list[BulkChange]
-    default_citation: str = ""
+    # One citation per trait column: {field_name: citation}.
+    field_citations: dict[str, str] = {}
 
 
 class ReviewAction(BaseModel):
@@ -471,7 +502,14 @@ async def post_bulk_submission(
             status_code=422,
             detail=f"Upload at most {bulk_upload.MAX_CHANGES:,} values at a time.",
         )
-    default_citation = payload.default_citation.strip()
+    citations = {k.strip(): v.strip() for k, v in payload.field_citations.items()}
+    fields = {c.field_name.strip() for c in payload.changes}
+    missing = sorted(f for f in fields if not citations.get(f))
+    if missing:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Add a citation for: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}",
+        )
     cells = [
         {
             "row": i + 1,
@@ -479,7 +517,7 @@ async def post_bulk_submission(
             "species": c.species,
             "field_name": c.field_name.strip(),
             "value": c.field_value,
-            "source_citation": c.source_citation.strip() or default_citation,
+            "source_citation": citations[c.field_name.strip()],
         }
         for i, c in enumerate(payload.changes)
     ]

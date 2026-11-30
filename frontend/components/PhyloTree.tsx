@@ -207,6 +207,12 @@ function buildCategoricalScale(leaves: Positioned[], key: string) {
   };
 }
 
+// Two decimals for ordinary values, three significant digits for small ones
+// (community traits like 0.0042 would otherwise all read "0.00").
+function formatScaleNumber(n: number) {
+  return Math.abs(n) >= 1 || n === 0 ? n.toFixed(2) : String(Number(n.toPrecision(3)));
+}
+
 function buildSequentialScale(leaves: Positioned[], key: string) {
   const values = leaves
     .map((l) => l.data.traits?.[key])
@@ -219,8 +225,8 @@ function buildSequentialScale(leaves: Positioned[], key: string) {
     .range(SEQUENTIAL_STEPS);
   const legend: LegendItem[] = values.length
     ? [
-        { label: `low (${min.toFixed(2)})`, color: SEQUENTIAL_STEPS[0] },
-        { label: `high (${max.toFixed(2)})`, color: SEQUENTIAL_STEPS[steps - 1] },
+        { label: `low (${formatScaleNumber(min)})`, color: SEQUENTIAL_STEPS[0] },
+        { label: `high (${formatScaleNumber(max)})`, color: SEQUENTIAL_STEPS[steps - 1] },
       ]
     : [];
   if (leaves.some((l) => l.data.traits?.[key] == null)) {

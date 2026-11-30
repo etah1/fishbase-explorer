@@ -1,10 +1,10 @@
 # Turns researcher spreadsheets (CSV or XLSX) into per-value trait submissions.
 #
-# The downloadable template is the public species table: one row per species, one
-# column per contributable trait, prefilled with current values. Researchers edit it
-# (or bring their own sheet with Genus/Species columns plus any extra trait columns)
-# and only cells that differ from the current public value become submissions, so
-# re-uploading the untouched template produces nothing to review.
+# Uploads add NEW trait columns only. The downloadable template is just the species
+# list (Genus, Species); researchers add one column per new trait. Columns that hold
+# existing FishBase data are ignored, so re-uploading an old export can't resubmit
+# FishBase values (corrections go through the single-value form instead). Citations
+# are given per column at submit time, not per row.
 #
 # Kept free of Postgres/FishBase imports so it can be tested with a plain DataFrame.
 
@@ -46,8 +46,6 @@ FIELDS = [
 ]
 _FIELD_BY_KEY = {f["key"]: f for f in FIELDS}
 
-TEMPLATE_CITATION_HEADER = "Source citation"
-
 # Species-table columns that exist but aren't open to community contributions
 # (identity/taxonomy fields that drive tree placement, plus admin-only fields).
 _RESERVED_COLUMNS = {
@@ -74,6 +72,12 @@ for _f in FIELDS:
     _FIELD_HEADERS[_norm(_f["label"])] = _f["key"]
 _FIELD_HEADERS[_norm("Diet")] = "FeedingType"
 _FIELD_HEADERS[_norm("IUCN")] = "IUCN_Code"
+
+
+def is_existing_field(name: str) -> bool:
+    """True for FishBase's own columns (by key or site label), which uploads can't add to."""
+    h = _norm(name)
+    return h in _FIELD_HEADERS or h in _RESERVED_COLUMNS or h in _GENUS_HEADERS or h in _SPECIES_HEADERS
 
 
 # ---------- reading files ----------
@@ -304,7 +308,10 @@ def evaluate(cells, ctx: SpeciesContext, already_submitted: set) -> dict:
             continue
         (genus, species), row_idx = found
 
-        if field_name not in _FIELD_BY_KEY and _clean_custom_field(field_name) is None:
+        if is_existing_field(field_name):
+            add_error(row, field_name, "Existing FishBase field; use the single-value form to correct it")
+            continue
+        if _clean_custom_field(field_name) is None:
             add_error(row, field_name, "Not a usable field name")
             continue
         value, problem = _normalize_value(field_name, raw_value, ctx)
@@ -342,7 +349,6 @@ def evaluate(cells, ctx: SpeciesContext, already_submitted: set) -> dict:
             "field_value": value,
             "current_value": current,
             "kind": "differs" if current is not None else "fills_gap",
-            "is_custom": field_name not in _FIELD_BY_KEY,
             "source_citation": citation,
         })
 
@@ -359,15 +365,19 @@ def evaluate(cells, ctx: SpeciesContext, already_submitted: set) -> dict:
 def cells_from_table(rows: list[list[str]]):
     """Map a header + rows grid onto cells. Returns (cells, warnings, fields)."""
     header = rows[0]
-    genus_col = species_col = name_col = citation_col = None
+    genus_col = species_col = name_col = None
     field_cols: list[tuple[int, str]] = []
     warnings = []
     used_fields: dict[str, str] = {}
+    existing_cols: list[str] = []
+
+    def has_values(i):
+        return any(i < len(r) and r[i] for r in rows[1:])
 
     for i, raw in enumerate(header):
         h = _norm(raw)
         if not h:
-            if any(i < len(r) and r[i] for r in rows[1:]):
+            if has_values(i):
                 warnings.append(f"Column {i + 1} has values but no header, so it was ignored.")
             continue
         if h in _GENUS_HEADERS and genus_col is None:
@@ -376,12 +386,16 @@ def cells_from_table(rows: list[list[str]]):
             species_col = i
         elif h in _NAME_HEADERS and name_col is None:
             name_col = i
-        elif h in _CITATION_HEADERS and citation_col is None:
-            citation_col = i
-        elif h in _RESERVED_COLUMNS:
-            warnings.append(f"'{raw}' can't be changed through uploads, so it was ignored.")
+        elif h in _CITATION_HEADERS:
+            if has_values(i):
+                warnings.append(
+                    f"The '{raw}' column was ignored. Citations are set for each trait column "
+                    "after upload."
+                )
+        elif is_existing_field(raw):
+            existing_cols.append(raw)
         else:
-            field = _FIELD_HEADERS.get(h) or _clean_custom_field(raw)
+            field = _clean_custom_field(raw)
             if not field:
                 warnings.append(f"'{raw}' isn't a usable column name, so it was ignored.")
                 continue
@@ -400,8 +414,18 @@ def cells_from_table(rows: list[list[str]]):
             "Couldn't find species columns. Include 'Genus' and 'Species' columns "
             "(or one 'Scientific name' column)."
         )
+    if existing_cols:
+        shown = ", ".join(f"'{c}'" for c in existing_cols[:6])
+        more = f" and {len(existing_cols) - 6} more" if len(existing_cols) > 6 else ""
+        warnings.append(
+            f"{shown}{more} already hold FishBase data, so those columns were ignored. Uploads "
+            "only add new trait columns; use the single-value form to correct existing data."
+        )
     if not field_cols:
-        raise BulkUploadError("No trait columns found besides the species name.")
+        raise BulkUploadError(
+            "No new trait columns found. Next to Genus and Species, add one column per new "
+            "trait, with the trait name as the header."
+        )
 
     def get(r, i):
         return r[i].strip() if i is not None and i < len(r) else ""
@@ -414,18 +438,14 @@ def cells_from_table(rows: list[list[str]]):
         else:
             parts = get(r, name_col).replace("_", " ").split()
             genus, species = (parts[0], " ".join(parts[1:])) if len(parts) >= 2 else ("", "")
-        citation = get(r, citation_col)
         for col, field in field_cols:
             value = get(r, col)
             if value:
                 cells.append({
                     "row": row_number, "genus": genus, "species": species,
-                    "field_name": field, "value": value, "source_citation": citation,
+                    "field_name": field, "value": value, "source_citation": "",
                 })
-    fields = [
-        {"field_name": f, "column": used_fields[f], "is_custom": f not in _FIELD_BY_KEY}
-        for _, f in field_cols
-    ]
+    fields = [{"field_name": f, "column": used_fields[f]} for _, f in field_cols]
     return cells, warnings, fields
 
 
@@ -441,17 +461,13 @@ def preview_file(filename: str, data: bytes, df, already_submitted: set) -> dict
 
 
 def build_template_csv(df) -> str:
-    """Every species with its current public value for each contributable field."""
+    """Every species name; researchers add their own trait columns to the right."""
     out = io.StringIO()
     writer = csv.writer(out, lineterminator="\r\n")
-    writer.writerow(["Genus", "Species", *[f["key"] for f in FIELDS], TEMPLATE_CITATION_HEADER])
+    writer.writerow(["Genus", "Species"])
     ordered = df.sort_values(["Genus", "Species"], key=lambda c: c.astype(str).str.casefold())
-    for record in ordered.to_dict(orient="records"):
-        row = [record["Genus"], record["Species"]]
-        for f in FIELDS:
-            row.append(_format_current(record.get(f["key"]), f["type"]) or "")
-        row.append("")
-        writer.writerow(row)
+    for genus, species in zip(ordered["Genus"], ordered["Species"]):
+        writer.writerow([genus, species])
     return out.getvalue()
 
 

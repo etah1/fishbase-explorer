@@ -1,7 +1,8 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import FishTable, { SortDir, SortKey } from "@/components/FishTable";
+import { CommunityTrait, fetchCommunityTraits } from "@/utils/communityTraits";
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 const PER_PAGE = 50;
@@ -37,6 +38,18 @@ export default function FishPage() {
   const [page, setPage] = useState(1);
   const [sortBy, setSortBy] = useState<SortKey>("species");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
+  const [communityTraits, setCommunityTraits] = useState<CommunityTrait[]>([]);
+  const [shownTraits, setShownTraits] = useState<string[]>([]);
+  const [onlyWithTraitData, setOnlyWithTraitData] = useState(false);
+
+  const shownTraitDefs = useMemo(
+    () => communityTraits.filter((t) => shownTraits.includes(t.key)),
+    [communityTraits, shownTraits]
+  );
+
+  useEffect(() => {
+    fetchCommunityTraits(API).then(setCommunityTraits).catch(() => {});
+  }, [retryToken]);
 
   useEffect(() => {
     fetch(`${API}/fish/genera`)
@@ -77,6 +90,9 @@ export default function FishPage() {
     if (bodyShape) params.set("body_shape", bodyShape);
     if (migration) params.set("migration", migration);
     if (location) params.set("location", location);
+    if (onlyWithTraitData) {
+      for (const trait of shownTraits) params.append("with_trait", trait);
+    }
     params.set("sort_by", sortBy);
     params.set("sort_dir", sortDir);
     params.set("limit", String(PER_PAGE));
@@ -109,7 +125,17 @@ export default function FishPage() {
       cancelled = true;
       window.clearTimeout(loadingTimer);
     };
-  }, [search, genus, habitat, maxLength, dangerous, bodyShape, migration, location, page, sortBy, sortDir, retryToken]);
+  }, [search, genus, habitat, maxLength, dangerous, bodyShape, migration, location, shownTraits, onlyWithTraitData, page, sortBy, sortDir, retryToken]);
+
+  function handleShownTraitsChange(keys: string[]) {
+    setShownTraits(keys);
+    // Don't keep sorting by a column that's no longer shown.
+    if (sortBy.startsWith("trait:") && !keys.includes(sortBy.slice("trait:".length))) {
+      setSortBy("species");
+      setSortDir("asc");
+    }
+    setPage(1);
+  }
 
   function handleFilterChange(setter: (v: string) => void) {
     return (e: React.ChangeEvent<HTMLSelectElement | HTMLInputElement>) => {
@@ -129,11 +155,12 @@ export default function FishPage() {
   }
 
   const totalPages = Math.ceil(total / PER_PAGE);
+  const pageButtonClass = "flex h-7 w-7 items-center justify-center rounded-full border border-black bg-white text-black shadow-sm transition-colors hover:bg-black hover:text-white disabled:pointer-events-none disabled:opacity-30";
   const fieldClass = "h-8 shrink-0 rounded-md border border-black bg-white px-2.5 text-xs text-black shadow-sm focus:border-[#1b7cb2] focus:outline-none focus:ring-2 focus:ring-white";
 
   return (
     <main className="min-h-screen w-full bg-transparent px-4 py-8 text-black sm:px-6 lg:px-8">
-      <div className="mb-6 flex w-full flex-nowrap items-center gap-2 overflow-x-auto pb-1">
+      <div className="mb-6 flex w-full flex-wrap items-center gap-2">
         <input
           type="search"
           className={`${fieldClass} w-44 rounded-full placeholder:text-slate-500`}
@@ -208,24 +235,75 @@ export default function FishPage() {
           {locations.map((l) => <option key={l} value={l}>{l}</option>)}
         </select>
 
+        {communityTraits.length > 0 && (
+          // Picking a trait toggles its column on or off.
+          <select
+            className={`${fieldClass} w-40`}
+            value=""
+            onChange={(e) => {
+              const key = e.target.value;
+              if (!key) return;
+              handleShownTraitsChange(
+                shownTraits.includes(key) ? shownTraits.filter((k) => k !== key) : [...shownTraits, key]
+              );
+            }}
+          >
+            <option value="">
+              {shownTraits.length ? `Community traits (${shownTraits.length})` : "Community traits"}
+            </option>
+            {communityTraits.map((t) => (
+              <option key={t.key} value={t.key}>
+                {shownTraits.includes(t.key) ? "✓ " : ""}
+                {t.key} ({t.count.toLocaleString()})
+              </option>
+            ))}
+          </select>
+        )}
+
+        {shownTraits.length > 0 && (
+          <select
+            className={`${fieldClass} w-40`}
+            value={onlyWithTraitData ? "with" : "all"}
+            onChange={(e) => {
+              setOnlyWithTraitData(e.target.value === "with");
+              setPage(1);
+            }}
+          >
+            <option value="all">All species</option>
+            <option value="with">Only with trait data</option>
+          </select>
+        )}
+
         {totalPages > 1 && (
-          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <nav aria-label="Pagination" className="ml-auto flex shrink-0 items-center gap-1">
             <button
-              className="h-8 rounded-md border border-black bg-white px-2 text-xs font-medium text-black hover:bg-black hover:text-white disabled:opacity-40"
+              type="button"
+              aria-label="Previous page"
+              title="Previous page"
+              className={pageButtonClass}
               disabled={page === 1}
               onClick={() => setPage((p) => p - 1)}
             >
-              Previous
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M15 6l-6 6 6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
-            <span className="whitespace-nowrap text-xs text-black">{page}/{totalPages}</span>
+            <span className="min-w-12 whitespace-nowrap text-center text-xs tabular-nums text-black/70">
+              {page} / {totalPages}
+            </span>
             <button
-              className="h-8 rounded-md border border-black bg-white px-2 text-xs font-medium text-black hover:bg-black hover:text-white disabled:opacity-40"
+              type="button"
+              aria-label="Next page"
+              title="Next page"
+              className={pageButtonClass}
               disabled={page >= totalPages}
               onClick={() => setPage((p) => p + 1)}
             >
-              Next
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                <path d="M9 6l6 6-6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
             </button>
-          </div>
+          </nav>
         )}
       </div>
 
@@ -243,7 +321,7 @@ export default function FishPage() {
           </button>
         </div>
       ) : (
-        <FishTable fish={fish} onSort={handleSort} />
+        <FishTable fish={fish} onSort={handleSort} communityColumns={shownTraitDefs} />
       )}
 
       <p className="mt-6 bottom-blue-divider border-t pt-4 text-xs text-black">
