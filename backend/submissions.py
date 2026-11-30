@@ -94,7 +94,11 @@ def _ensure_schema(con) -> None:
             )
             """
         )
-        con.execute("CALL pg_clear_cache()")
+        # Newer DuckDB renamed pg_clear_cache to postgres_clear_cache.
+        try:
+            con.execute("CALL postgres_clear_cache()")
+        except duckdb.CatalogException:
+            con.execute("CALL pg_clear_cache()")
         _schema_ready = True
 
 
